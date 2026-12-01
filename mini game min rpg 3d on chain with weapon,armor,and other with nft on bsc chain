@@ -1,0 +1,192 @@
+
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.24;
+
+import "@openzeppelin/contracts/token/ERC721/ERC721.sol";
+import "@openzeppelin/contracts/token/ERC1155/ERC1155.sol";
+import "@openzeppelin/contracts/access/Ownable.sol";
+import "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
+
+contract BNBMiniRPG is ERC721, ERC1155, Ownable, ReentrancyGuard {
+
+    uint256 public nextCharacterId = 1;
+
+    struct Character {
+        uint256 level;
+        uint256 exp;
+        uint256 hp;
+        uint256 attack;
+        uint256 defense;
+        uint256 weapon;
+        uint256 armor;
+        uint256 lastBattle;
+    }
+
+    mapping(uint256 => Character) public characters;
+
+    mapping(uint256 => uint256) public itemAttack;
+    mapping(uint256 => uint256) public itemDefense;
+
+    uint256 public battleReward = 0.001 ether;
+
+    event CharacterCreated(uint256 indexed id, address player);
+    event MonsterDefeated(uint256 indexed id, uint256 reward);
+    event ItemEquipped(uint256 indexed id, uint256 itemId);
+
+    constructor()
+        ERC721("BNB RPG Character", "BNBRPG")
+        ERC1155("https://api.example.com/item/{id}.json")
+        Ownable(msg.sender)
+    {}
+
+    // Create RPG character NFT
+    function createCharacter() external {
+        uint256 id = nextCharacterId++;
+
+        characters[id] = Character({
+            level: 1,
+            exp: 0,
+            hp: 100,
+            attack: 10,
+            defense: 5,
+            weapon: 0,
+            armor: 0,
+            lastBattle: 0
+        });
+
+        _mint(msg.sender, id);
+
+        emit CharacterCreated(id, msg.sender);
+    }
+
+    // Admin creates weapon and armor
+    function createItem(
+        uint256 itemId,
+        uint256 attack,
+        uint256 defense,
+        uint256 amount
+    ) external onlyOwner {
+        itemAttack[itemId] = attack;
+        itemDefense[itemId] = defense;
+
+        _mint(msg.sender, itemId, amount, "");
+    }
+
+    // Equip weapon
+    function equipWeapon(
+        uint256 characterId,
+        uint256 itemId
+    ) external {
+        require(ownerOf(characterId) == msg.sender, "Not owner");
+        require(balanceOf(msg.sender, itemId) > 0, "No weapon");
+
+        characters[characterId].weapon = itemId;
+        emit ItemEquipped(characterId, itemId);
+    }
+
+    // Equip armor
+    function equipArmor(
+        uint256 characterId,
+        uint256 itemId
+    ) external {
+        require(ownerOf(characterId) == msg.sender, "Not owner");
+        require(balanceOf(msg.sender, itemId) > 0, "No armor");
+
+        characters[characterId].armor = itemId;
+        emit ItemEquipped(characterId, itemId);
+    }
+
+    // Calculate player stats
+    function getStats(uint256 id)
+        public view returns (
+            uint256 attack,
+            uint256 defense
+        )
+    {
+        Character memory c = characters[id];
+
+        attack = c.attack + itemAttack[c.weapon];
+        defense = c.defense + itemDefense[c.armor];
+    }
+
+    // Fight monster
+    function fightMonster(
+        uint256 characterId,
+        uint256 monsterHP,
+        uint256 monsterAttack
+    ) external nonReentrant {
+        require(ownerOf(characterId) == msg.sender, "Not owner");
+
+        Character storage c = characters[characterId];
+
+        require(
+            block.timestamp >= c.lastBattle + 30,
+            "Battle cooldown"
+        );
+
+        (uint256 attack, uint256 defense) = getStats(characterId);
+
+        uint256 monsterDamage = monsterAttack > defense
+            ? monsterAttack - defense
+            : 1;
+
+        require(
+            c.hp > monsterDamage,
+            "Character defeated"
+        );
+
+        uint256 hits = (monsterHP + attack - 1) / attack;
+
+        require(hits <= 5, "Monster too strong");
+
+        c.hp -= monsterDamage;
+        c.exp += 20;
+        c.lastBattle = block.timestamp;
+
+        // Level up
+        if (c.exp >= c.level * 100) {
+            c.exp = 0;
+            c.level++;
+            c.attack += 5;
+            c.defense += 2;
+            c.hp += 20;
+        }
+
+        emit MonsterDefeated(characterId, battleReward);
+    }
+
+    // Restore character HP
+    function restoreHP(uint256 characterId) external {
+        require(ownerOf(characterId) == msg.sender, "Not owner");
+
+        characters[characterId].hp = 100 +
+            (characters[characterId].level - 1) * 20;
+    }
+
+    // Owner funds rewards
+    function depositRewards() external payable onlyOwner {}
+
+    function setReward(uint256 amount) external onlyOwner {
+        battleReward = amount;
+    }
+
+    function withdraw() external onlyOwner nonReentrant {
+        payable(owner()).transfer(address(this).balance);
+    }
+
+    // Reward claim after successful battle
+    function claimReward() external nonReentrant {
+        require(address(this).balance >= battleReward, "No funds");
+
+        // This simplified example does not track per-player
+        // battle claims. Add claimable balances in production.
+        payable(msg.sender).transfer(battleReward);
+    }
+
+    function supportsInterface(bytes4 interfaceId)
+        public view override(ERC721, ERC1155)
+        returns (bool)
+    {
+        return super.supportsInterface(interfaceId);
+    }
+}
